@@ -140,3 +140,13 @@ The script extracts the archive in a temporary directory and tests file timestam
 ```sh
 ./test-centos5.sh < dist/go1.27.5.centos5.linux-amd64.tar.gz
 ```
+
+## Release
+
+Use `X.Y.Z-n`, where `X.Y.Z` is the Go version and `n` is the release number starting at `1`.
+
+1. Run `git tag -s X.Y.Z-n -m X.Y.Z-n`.
+2. Run `git push origin X.Y.Z-n` and wait for the Release to be created.
+3. Edit the created Release.
+4. Press the `Generate release notes` button and edit the release notes.
+5. Press the `Update release` button.
