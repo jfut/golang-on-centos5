@@ -8,6 +8,43 @@
 
 This project builds runnable Linux/amd64 Go images on the official CentOS 5.11 Docker image. It does not use a prebuilt third-party CentOS/Go image.
 
+## Run a prebuilt image
+
+Open an interactive CentOS 5 shell with Go 1.27.5 from GitHub Container Registry:
+
+```sh
+docker run --rm -it ghcr.io/jfut/golang-on-centos5:1.27.5 /bin/bash
+```
+
+To check the Go version directly, run:
+
+```sh
+docker run --rm ghcr.io/jfut/golang-on-centos5:1.27.5 go version
+```
+
+Replace `1.27.5` with another [published tag](https://github.com/users/jfut/packages/container/package/golang-on-centos5). Omitting the command runs `go`, which prints its help and exits.
+
+### Build a local Go application
+
+On the Docker host, change to the directory containing your `go.mod` file and `main` package. Mount it at `/src` and start a shell there:
+
+```sh
+docker run --rm -it -v "${PWD}:/src" -w /src \
+  ghcr.io/jfut/golang-on-centos5:1.27.5 /bin/bash
+```
+
+Inside the container, build and run the application:
+
+```sh
+go build -o app .
+./app
+exit
+```
+
+The Linux/amd64 executable remains at `./app` on the host after the container exits.
+
+## Bootstrap dependencies
+
 Each Go release uses the bootstrap toolchain in its row.
 
 |                Build targets                |     Bootstrap toolchain      |
