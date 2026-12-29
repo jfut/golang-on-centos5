@@ -384,3 +384,17 @@
 +	if filepath.Base(compiler[0]) != "gcc" && b.gccSupportsFlag(compiler, "-Wl,--no-gc-sections") {
  		a = append(a, "-Wl,--no-gc-sections")
  	}
+--- a/src/syscall/netlink_linux.go
++++ b/src/syscall/netlink_linux.go
+@@ -61 +61,10 @@ func NetlinkRIB(proto, family int) ([]byte, error) {
+-	s, err := Socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC, NETLINK_ROUTE)
++	s, err := Socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC, NETLINK_ROUTE)
++	if err == EINVAL {
++		// CentOS 5 rejects SOCK_CLOEXEC. Guard the two-step setup against fork.
++		ForkLock.RLock()
++		s, err = Socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE)
++		if err == nil {
++			CloseOnExec(s)
++		}
++		ForkLock.RUnlock()
++	}

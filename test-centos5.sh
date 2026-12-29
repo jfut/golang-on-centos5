@@ -36,6 +36,16 @@ func main() {
 		panic("unexpected modification time")
 	}
 
+	// TCP alone does not exercise the Netlink sockets used for discovery.
+	interfaces, err := net.Interfaces()
+	check(err)
+	addrs, err := net.InterfaceAddrs()
+	check(err)
+	if len(interfaces) == 0 || len(addrs) == 0 {
+		panic("expected interfaces and addresses on the loopback-enabled test host")
+	}
+	fmt.Printf("Netlink OK (%d interfaces, %d addresses)\n", len(interfaces), len(addrs))
+
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	check(err)
 	defer listener.Close()
@@ -69,3 +79,6 @@ func main() {
 EOF
 CGO_ENABLED=1 go build -o with-cgo cgo.go
 ./with-cgo
+
+# Keep Bash 3.2 from replacing itself with the final command over SSH.
+exit 0

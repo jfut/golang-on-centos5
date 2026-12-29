@@ -66,6 +66,8 @@ See the [Go bootstrap requirements](https://go.dev/doc/install/source#bootstrap)
 
 The compatibility patches account for GCC 4.1.2 and glibc 2.5, and add fallbacks for `dup3`, `epoll_create1`, `pipe2`, `accept4`, and socket type flags missing from CentOS 5 kernels. They also retry process creation without `CLONE_VFORK|CLONE_VM` when the default clone flags return `ENOSYS`. Go 1.17 through 1.19 use `epoll_wait` on amd64 because the CentOS 5.5 kernel lacks `epoll_pwait`. Go 1.17 already falls back to `utimes`. The patches for Go 1.18 and later restore this fallback for explicit timestamps, including those set by the external linker. The pipe fallback covers both runtime startup and the `syscall.Pipe2` API used by Go tools. CentOS 5.11 is end of life; this setup pins its original image and package snapshot for reproducibility.
 
+On CentOS 5, the kernel rejects `SOCK_CLOEXEC` when opening a Netlink socket. Go 1.17 through 1.19 already handle this case. The patches for Go 1.20 and later restore the fallback so `net.Interfaces` and `net.InterfaceAddrs` can enumerate network interfaces and addresses.
+
 ## Build images
 
 Install Bash 4.4 or later, Docker, GNU `tar`, `gzip`, `sha256sum`, and either `curl` or `wget`.
@@ -133,7 +135,7 @@ For example, Go 1.27.5 uses `Dockerfile.go1.27` and `go1.27-fix.diff`.
 
 Run the following on a CentOS 5 host with GCC and glibc development headers installed.
 Docker uses the host kernel, so a build on a modern host cannot exercise all the syscall fallbacks.
-The script extracts the archive in a temporary directory and tests file timestamps, loopback TCP, child processes and cgo.
+The script extracts the archive in a temporary directory and tests file timestamps, network interface and address discovery, loopback TCP, child processes and cgo.
 
 ```sh
 ./test-centos5.sh < dist/go1.27.5.centos5.linux-amd64.tar.gz
