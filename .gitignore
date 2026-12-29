@@ -1,3 +1,5 @@
 *.gz
 *.xz
 go-src
+/downloads/
+/dist/

@@ -1,0 +1,130 @@
+name: release
+
+on:
+  push:
+    tags:
+      - '1.17.13'
+      - '1.17.13-*'
+      - '1.18.10'
+      - '1.18.10-*'
+      - '1.19.13'
+      - '1.19.13-*'
+      - '1.20.14'
+      - '1.20.14-*'
+      - '1.21.13'
+      - '1.21.13-*'
+      - '1.22.12'
+      - '1.22.12-*'
+      - '1.23.12'
+      - '1.23.12-*'
+      - '1.24.13'
+      - '1.24.13-*'
+      - '1.25.14'
+      - '1.25.14-*'
+      - '1.26.12'
+      - '1.26.12-*'
+      - '1.27.5'
+      - '1.27.5-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build and release
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ghcr-publish-${{ github.repository }}
+  queue: max
+
+jobs:
+  release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Select Go version from release tag
+        id: release-tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$RELEASE_TAG" =~ ^(1\.(17\.13|18\.10|19\.13|20\.14|21\.13|22\.12|23\.12|24\.13|25\.14|26\.12|27\.5))(-[1-9][0-9]*)?$ ]]; then
+            version="${BASH_REMATCH[1]}"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "image_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+            echo "archive=go${version}.centos5.linux-amd64.tar.gz" >> "$GITHUB_OUTPUT"
+          else
+            echo "Unsupported release tag: $RELEASE_TAG" >&2
+            echo "Use a supported Go version listed in build.sh, optionally followed by -1, -2, and so on." >&2
+            exit 1
+          fi
+
+      - name: Build the release and its bootstrap dependencies
+        env:
+          VERSION: ${{ steps.release-tag.outputs.version }}
+        run: ./build.sh "$VERSION"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Publish the release-specific tag and update the stable Go-version tag.
+      - name: Publish container images
+        env:
+          IMAGE_NAME: ghcr.io/${{ github.repository }}
+          VERSION: ${{ steps.release-tag.outputs.version }}
+          IMAGE_TAG: ${{ steps.release-tag.outputs.image_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          image_name="${IMAGE_NAME,,}"
+          source_image="centos5-go${VERSION}"
+          version_tag="${VERSION}"
+
+          docker tag "$source_image" "${image_name}:${IMAGE_TAG}"
+          docker push "${image_name}:${IMAGE_TAG}"
+
+          # Numbered releases also move the stable tag to the latest build.
+          if [[ "$IMAGE_TAG" != "$version_tag" ]]; then
+            docker tag "$source_image" "${image_name}:${version_tag}"
+            docker push "${image_name}:${version_tag}"
+          fi
+
+          # Keep latest aligned with the newest Go version, including its numbered releases.
+          if [[ "$VERSION" == "1.27.5" ]]; then
+            docker tag "$source_image" "${image_name}:latest"
+            docker push "${image_name}:latest"
+          fi
+
+      - name: Generate archive checksums
+        env:
+          ARCHIVE: ${{ steps.release-tag.outputs.archive }}
+        working-directory: dist
+        run: sha256sum "$ARCHIVE" > SHA256SUMS
+
+      - name: Attach archives to the GitHub release
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/${{ steps.release-tag.outputs.archive }}
+            dist/SHA256SUMS

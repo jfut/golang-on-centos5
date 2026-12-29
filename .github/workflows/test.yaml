@@ -1,0 +1,35 @@
+name: test
+
+on:
+  push:
+    branches:
+      - '**'
+    paths-ignore:
+      - '.gitignore'
+      - 'LICENSE'
+      - 'README.md'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths-ignore:
+      - '.gitignore'
+      - 'LICENSE'
+      - 'README.md'
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Run the checksum-verified bootstrap chain and verify each Go image.
+      - name: Build all images and archives
+        run: ./build.sh

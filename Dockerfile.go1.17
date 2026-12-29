@@ -1,0 +1,32 @@
+# Use the official Go binary release as the first verified bootstrap toolchain.
+ARG CENTOS5_IMAGE=centos:5.11@sha256:c40041f5894293d0df8f5c6c2049b92a82c53f1718ecdd73cbf3c1826a08ba4a
+FROM ${CENTOS5_IMAGE} AS bootstrap
+ARG GO_VERSION
+COPY downloads/go${GO_VERSION}.linux-amd64.tar.gz go-bootstrap-checksums.sha256 /tmp/go-bootstrap/
+RUN cd /tmp/go-bootstrap \
+    && sha256sum -c go-bootstrap-checksums.sha256 \
+    && tar -xzf go${GO_VERSION}.linux-amd64.tar.gz -C /usr/local \
+    && /usr/local/go/bin/go version
+
+# Build using only the pinned CentOS 5.11 base and verified official source inputs.
+FROM ${CENTOS5_IMAGE} AS build
+COPY --from=bootstrap /usr/local/go /usr/local/go-bootstrap
+COPY build-centos5.sh /usr/local/sbin/build-centos5.sh
+COPY downloads/centos5-rpms/ /tmp/centos5-build-rpms/
+COPY centos5-build-rpms.sha256 /tmp/centos5-build-rpms.sha256
+COPY go-source-checksums.sha256 /tmp/go-source-checksums.sha256
+ARG GO_VERSION
+COPY downloads/go${GO_VERSION}.src.tar.gz /tmp/go-src/
+COPY go1.17-fix.diff /tmp/go-patches/
+ENV GOROOT_BOOTSTRAP=/usr/local/go-bootstrap
+RUN /usr/local/sbin/build-centos5.sh
+
+# Keep build tools out of the runnable image; start again from official CentOS 5.11.
+FROM ${CENTOS5_IMAGE} AS runtime
+COPY --from=build /usr/local/go /usr/local/go
+ENV GOROOT=/usr/local/go \
+    GOROOT_BOOTSTRAP= \
+    GOPATH=/go \
+    PATH=/usr/local/go/bin:/go/bin:$PATH
+WORKDIR /go
+CMD ["go"]

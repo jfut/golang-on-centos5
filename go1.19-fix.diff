@@ -1,0 +1,244 @@
+--- a/src/cmd/cgo/gcc.go
++++ b/src/cmd/cgo/gcc.go
+@@ -1686,6 +1686,5 @@
+ 		c = append(c, "-mcmodel=large")
+ 	}
+-	// disable LTO so we get an object whose symbols we can read
+-	c = append(c, "-fno-lto")
++	// GCC on CentOS 5 does not recognize -fno-lto.
+ 	c = append(c, "-") //read input from standard input
+ 	return c
+--- a/src/cmd/cgo/out.go
++++ b/src/cmd/cgo/out.go
+@@ -887,11 +887,4 @@
+ 	fmt.Fprintf(fgcc, "#include <stdlib.h>\n")
+ 	fmt.Fprintf(fgcc, "#include \"_cgo_export.h\"\n\n")
+-
+-	// We use packed structs, but they are always aligned.
+-	// The pragmas and address-of-packed-member are only recognized as
+-	// warning groups in clang 4.0+, so ignore unknown pragmas first.
+-	fmt.Fprintf(fgcc, "#pragma GCC diagnostic ignored \"-Wunknown-pragmas\"\n")
+-	fmt.Fprintf(fgcc, "#pragma GCC diagnostic ignored \"-Wpragmas\"\n")
+-	fmt.Fprintf(fgcc, "#pragma GCC diagnostic ignored \"-Waddress-of-packed-member\"\n")
+ 
+ 	fmt.Fprintf(fgcc, "extern void crosscall2(void (*fn)(void *), void *, int, size_t);\n")
+@@ -1498,13 +1491,4 @@
+ extern char* _cgo_topofstack(void);
+ 
+-/*
+-  We use packed structs, but they are always aligned.
+-  The pragmas and address-of-packed-member are only recognized as warning
+-  groups in clang 4.0+, so ignore unknown pragmas first.
+-*/
+-#pragma GCC diagnostic ignored "-Wunknown-pragmas"
+-#pragma GCC diagnostic ignored "-Wpragmas"
+-#pragma GCC diagnostic ignored "-Waddress-of-packed-member"
+-
+ #include <errno.h>
+ #include <string.h>
+--- a/src/runtime/nbpipe_pipe2.go
++++ b/src/runtime/nbpipe_pipe2.go
+@@ -3,5 +3,5 @@
+ // license that can be found in the LICENSE file.
+ 
+-//go:build dragonfly || freebsd || linux || netbsd || openbsd || solaris
++//go:build dragonfly || freebsd || netbsd || openbsd || solaris
+ 
+ package runtime
+--- /dev/null
++++ b/src/runtime/nbpipe_pipe2_linux.go
+@@ -0,0 +1,39 @@
++// Copyright 2019 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build linux
++
++package runtime
++
++import (
++	"internal/goarch"
++	"runtime/internal/syscall"
++	"unsafe"
++)
++
++// Fall back to pipe and fcntl for the CentOS 5 kernel, which predates pipe2.
++func nonblockingPipe() (r, w int32, errno int32) {
++	r, w, errno = pipe2(_O_NONBLOCK | _O_CLOEXEC)
++	if errno != -38 || goarch.GOARCH != "amd64" { // Runtime syscall stubs return -ENOSYS.
++		return r, w, errno
++	}
++
++	var fds [2]int32
++	_, _, e := syscall.Syscall6(22, uintptr(unsafe.Pointer(&fds[0])), 0, 0, 0, 0, 0) // SYS_PIPE on amd64.
++	if e != 0 {
++		return -1, -1, int32(e)
++	}
++	for _, fd := range fds {
++		_, _, e = syscall.Syscall6(syscall.SYS_FCNTL, uintptr(fd), 2, 1, 0, 0, 0) // F_SETFD, FD_CLOEXEC.
++		if e == 0 {
++			_, _, e = syscall.Syscall6(syscall.SYS_FCNTL, uintptr(fd), 4, _O_NONBLOCK, 0, 0, 0) // F_SETFL.
++		}
++		if e != 0 {
++			syscall.Syscall6(3, uintptr(fds[0]), 0, 0, 0, 0, 0) // SYS_CLOSE on amd64.
++			syscall.Syscall6(3, uintptr(fds[1]), 0, 0, 0, 0, 0)
++			return -1, -1, int32(e)
++		}
++	}
++	return fds[0], fds[1], 0
++}
+--- a/src/syscall/zsyscall_linux_amd64.go
++++ b/src/syscall/zsyscall_linux_amd64.go
+@@ -78,4 +78,24 @@
+ func pipe2(p *[2]_C_int, flags int) (err error) {
+ 	_, _, e1 := RawSyscall(SYS_PIPE2, uintptr(unsafe.Pointer(p)), uintptr(flags), 0)
++	if e1 == ENOSYS {
++		// CentOS 5 lacks pipe2, so emulate its flags with pipe and fcntl.
++		_, _, e1 = RawSyscall(SYS_PIPE, uintptr(unsafe.Pointer(p)), 0, 0)
++		if e1 == 0 {
++			for i := 0; i < 2; i++ {
++				fd := uintptr(p[i])
++				if flags&O_CLOEXEC != 0 {
++					_, _, e1 = RawSyscall(SYS_FCNTL, fd, F_SETFD, FD_CLOEXEC)
++				}
++				if e1 == 0 && flags&O_NONBLOCK != 0 {
++					_, _, e1 = RawSyscall(SYS_FCNTL, fd, F_SETFL, O_NONBLOCK)
++				}
++				if e1 != 0 {
++					_, _, _ = RawSyscall(SYS_CLOSE, uintptr(p[0]), 0, 0)
++					_, _, _ = RawSyscall(SYS_CLOSE, uintptr(p[1]), 0, 0)
++					break
++				}
++			}
++		}
++	}
+ 	if e1 != 0 {
+ 		err = errnoErr(e1)
+@@ -1402,4 +1422,8 @@
+ func accept4(s int, rsa *RawSockaddrAny, addrlen *_Socklen, flags int) (fd int, err error) {
+ 	r0, _, e1 := Syscall6(SYS_ACCEPT4, uintptr(s), uintptr(unsafe.Pointer(rsa)), uintptr(unsafe.Pointer(addrlen)), uintptr(flags), 0, 0)
++	if e1 == ENOSYS && flags == 0 {
++		// The poller retries through Accept, which also uses accept4 on amd64.
++		r0, _, e1 = Syscall(SYS_ACCEPT, uintptr(s), uintptr(unsafe.Pointer(rsa)), uintptr(unsafe.Pointer(addrlen)))
++	}
+ 	fd = int(r0)
+ 	if e1 != 0 {
+--- a/src/syscall/exec_linux.go
++++ b/src/syscall/exec_linux.go
+@@ -223,4 +223,8 @@
+ 	case sys.Cloneflags&CLONE_NEWUSER == 0 && sys.Unshareflags&CLONE_NEWUSER == 0:
+ 		r1, err1 = rawVforkSyscall(SYS_CLONE, uintptr(SIGCHLD|CLONE_VFORK|CLONE_VM)|sys.Cloneflags)
++		// Older kernels may reject the vfork optimization.
++		if err1 == ENOSYS && runtime.GOARCH == "amd64" && sys.Cloneflags&(CLONE_VFORK|CLONE_VM) == 0 {
++			r1, _, err1 = RawSyscall6(SYS_CLONE, uintptr(SIGCHLD)|sys.Cloneflags, 0, 0, 0, 0, 0)
++		}
+ 	case runtime.GOARCH == "s390x":
+ 		r1, _, err1 = RawSyscall6(SYS_CLONE, 0, uintptr(SIGCHLD)|sys.Cloneflags, 0, 0, 0, 0)
+@@ -455,4 +459,11 @@
+ 	if pipe < nextfd {
+ 		_, _, err1 = RawSyscall(SYS_DUP3, uintptr(pipe), uintptr(nextfd), O_CLOEXEC)
++		if err1 == ENOSYS {
++			// CentOS 5 lacks dup3; emulate it with dup2 and fcntl.
++			_, _, err1 = RawSyscall(SYS_DUP2, uintptr(pipe), uintptr(nextfd), 0)
++			if err1 == 0 {
++				_, _, err1 = RawSyscall(fcntl64Syscall, uintptr(nextfd), F_SETFD, FD_CLOEXEC)
++			}
++		}
+ 		if err1 != 0 {
+ 			goto childerror
+@@ -467,4 +478,10 @@
+ 			}
+ 			_, _, err1 = RawSyscall(SYS_DUP3, uintptr(fd[i]), uintptr(nextfd), O_CLOEXEC)
++			if err1 == ENOSYS {
++				_, _, err1 = RawSyscall(SYS_DUP2, uintptr(fd[i]), uintptr(nextfd), 0)
++				if err1 == 0 {
++					_, _, err1 = RawSyscall(fcntl64Syscall, uintptr(nextfd), F_SETFD, FD_CLOEXEC)
++				}
++			}
+ 			if err1 != 0 {
+ 				goto childerror
+@@ -493,4 +510,7 @@
+ 		// which is exactly what we want.
+ 		_, _, err1 = RawSyscall(SYS_DUP3, uintptr(fd[i]), uintptr(i), 0)
++		if err1 == ENOSYS {
++			_, _, err1 = RawSyscall(SYS_DUP2, uintptr(fd[i]), uintptr(i), 0)
++		}
+ 		if err1 != 0 {
+ 			goto childerror
+--- a/src/syscall/syscall_linux.go
++++ b/src/syscall/syscall_linux.go
+@@ -301,5 +301,18 @@
+ 		return EINVAL
+ 	}
+-	return utimensat(_AT_FDCWD, path, (*[2]Timespec)(unsafe.Pointer(&ts[0])), 0)
++	err = utimensat(_AT_FDCWD, path, (*[2]Timespec)(unsafe.Pointer(&ts[0])), 0)
++	if err != ENOSYS {
++		return err
++	}
++	// CentOS 5 lacks utimensat. The external linker sets explicit timestamps
++	// on object files, which utimes can represent at microsecond precision.
++	var tv [2]Timeval
++	for i, t := range ts {
++		if t.Nsec < 0 || t.Nsec >= 1e9 {
++			return err // utimes cannot represent UTIME_NOW or UTIME_OMIT.
++		}
++		tv[i] = setTimeval(int64(t.Sec), int64(t.Nsec)/1000)
++	}
++	return Utimes(path, tv[:])
+ }
+ 
+--- a/src/cmd/go/internal/work/exec.go
++++ b/src/cmd/go/internal/work/exec.go
+@@ -2592,5 +2592,6 @@
+ 	// undefined symbol errors when compiling with cgo but without C code.
+ 	// https://github.com/golang/go/issues/52690
+-	if b.gccSupportsFlag(compiler, "-Wl,--no-gc-sections") {
++	// CentOS 5 GCC warns about linker flags on every compile-only invocation.
++	if filepath.Base(compiler[0]) != "gcc" && b.gccSupportsFlag(compiler, "-Wl,--no-gc-sections") {
+ 		a = append(a, "-Wl,--no-gc-sections")
+ 	}
+--- a/src/runtime/sys_linux_amd64.s
++++ b/src/runtime/sys_linux_amd64.s
+@@ -50,5 +50,5 @@
+ #define SYS_openat		257
+ #define SYS_faccessat		269
+-#define SYS_epoll_pwait		281
++#define SYS_epoll_wait		232
+ #define SYS_epoll_create1	291
+ #define SYS_pipe2		293
+@@ -701,6 +701,5 @@
+ 	MOVL	nev+16(FP), DX
+ 	MOVL	timeout+20(FP), R10
+-	MOVQ	$0, R8
+-	MOVL	$SYS_epoll_pwait, AX
++	MOVL	$SYS_epoll_wait, AX
+ 	SYSCALL
+ 	MOVL	AX, ret+24(FP)
+--- a/src/net/sock_cloexec.go
++++ b/src/net/sock_cloexec.go
+@@ -12,4 +12,5 @@
+ import (
+ 	"os"
++	"runtime"
+ 	"syscall"
+ )
+@@ -19,4 +20,19 @@
+ func sysSocket(family, sotype, proto int) (int, error) {
+ 	s, err := socketFunc(family, sotype|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, proto)
++	if err == syscall.EINVAL && runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
++		// CentOS 5 kernels reject socket flags; apply them with fcntl instead.
++		syscall.ForkLock.RLock()
++		s, err = socketFunc(family, sotype, proto)
++		if err == nil {
++			syscall.CloseOnExec(s)
++		}
++		syscall.ForkLock.RUnlock()
++		if err == nil {
++			if err = syscall.SetNonblock(s, true); err != nil {
++				syscall.Close(s)
++				return -1, os.NewSyscallError("setnonblock", err)
++			}
++		}
++	}
+ 	if err != nil {
+ 		return -1, os.NewSyscallError("socket", err)
